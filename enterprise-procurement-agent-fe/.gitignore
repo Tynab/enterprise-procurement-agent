@@ -1,0 +1,18 @@
+# Dependencies and Next.js build output
+node_modules/
+.next/
+out/
+
+# Environment files and local overrides
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Logs, test coverage and editor files
+*.log
+coverage/
+.turbo/
+.vercel/
+.DS_Store
+*.tsbuildinfo
