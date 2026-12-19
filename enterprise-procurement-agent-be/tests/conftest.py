@@ -11,6 +11,9 @@ os.environ["PASSWORD_HASH_ITERATIONS"] = "1000"
 os.environ["SEED_DEMO_DATA"] = "true"
 os.environ["ALLOW_REGISTRATION"] = "true"
 os.environ["OPENAI_API_KEY"] = ""
+# Tests build the schema with create_all; test_migrations.py covers the migrations themselves.
+os.environ["AUTO_MIGRATE"] = "false"
+os.environ["REGISTRATION_EMAIL_DOMAINS"] = ""
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

@@ -1,10 +1,12 @@
-from datetime import datetime
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from ..database import get_db, utcnow
+from ..config import settings
+from ..database import get_db
 from ..models import PurchaseRequest, RequestStatus, User
 from ..schemas import DashboardOut
 from ..security import current_user
@@ -15,8 +17,11 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 @router.get("", response_model=DashboardOut)
 def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    now = utcnow()
-    month_start = datetime(now.year, now.month, 1)
+    # "This month" follows the company's time zone, not UTC: a PR approved at 06:00 on the 1st in
+    # Vietnam belongs to the new month. Stored times are naive UTC, so convert the boundary.
+    zone = ZoneInfo(settings.app_timezone)
+    local_now = datetime.now(zone)
+    month_start = datetime(local_now.year, local_now.month, 1, tzinfo=zone).astimezone(UTC).replace(tzinfo=None)
     status = PurchaseRequest.status
     counts = db.execute(
         scoped(
@@ -24,7 +29,7 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user))
                 func.count(PurchaseRequest.id),
                 func.coalesce(func.sum(case((status.in_(OPEN_STATUSES), 1), else_=0)), 0),
                 func.coalesce(func.sum(case((status == RequestStatus.PENDING_APPROVAL, 1), else_=0)), 0),
-                func.coalesce(func.sum(case(((status == RequestStatus.PR_CREATED) & (PurchaseRequest.updated_at >= month_start), 1), else_=0)), 0),
+                func.coalesce(func.sum(case(((status == RequestStatus.PR_CREATED) & (PurchaseRequest.decided_at >= month_start), 1), else_=0)), 0),
                 func.coalesce(func.sum(case((status == RequestStatus.NEEDS_INFO, 1), else_=0)), 0),
             ),
             user,
