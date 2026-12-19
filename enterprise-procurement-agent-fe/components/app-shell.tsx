@@ -2,7 +2,108 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Bot, ClipboardList, LayoutDashboard, LogOut, ShieldCheck, UserCheck } from "lucide-react";
+import { ROLE_LABELS } from "@/lib/format";
+import { clearSession } from "@/lib/session";
+import { useSessionUser } from "@/lib/use-session";
 import { Providers } from "./providers";
 
-const nav=[{href:"/",label:"Dashboard",icon:LayoutDashboard},{href:"/requests",label:"Purchase requests",icon:ClipboardList},{href:"/agent",label:"AI Procurement Agent",icon:Bot},{href:"/approvals",label:"Approvals",icon:UserCheck}];
-export function AppShell({children}:{children:React.ReactNode}) { const path=usePathname(); const router=useRouter(); const authPage=path==="/login"||path==="/register"; const logout=()=>{localStorage.removeItem("access_token");localStorage.removeItem("user");router.push("/login")}; if(authPage)return <Providers><div className="min-h-screen bg-slate-50"><header className="border-b border-slate-200 bg-white"><div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4"><Link href="/login" className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-blue-600 text-white"><ShieldCheck size={20}/></span><span><b className="block text-sm text-ink">Acme Procurement</b><span className="text-xs text-slate-500">Secure operations workspace</span></span></Link><span className="text-xs font-bold text-slate-500">Enterprise Procurement Platform</span></div></header>{children}</div></Providers>; return <Providers><div className="min-h-screen"><header className="border-b border-slate-200 bg-white"><div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4"><Link href="/" className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-blue-600 text-white"><ShieldCheck size={20}/></span><span><b className="block text-sm text-ink">Acme Procurement</b><span className="text-xs text-slate-500">Agent Operations Console</span></span></Link><nav className="hidden items-center gap-1 md:flex">{nav.map(({href,label,icon:Icon})=><Link className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${path===href?"bg-blue-50 text-blue-700":"text-slate-600 hover:bg-slate-50"}`} href={href} key={href}><Icon size={16}/>{label}</Link>)}</nav><div className="flex items-center gap-3"><span className="hidden rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700 sm:inline">Policy v2.4 active</span><button onClick={logout} className="inline-flex items-center gap-2 text-sm font-bold text-slate-600 hover:text-slate-900"><LogOut size={16}/>Sign out</button></div></div></header><div className="mx-auto grid max-w-7xl grid-cols-[220px_1fr] gap-7 px-6 py-7 max-md:grid-cols-1"><aside className="shell-card h-fit p-3"><p className="px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">Workspace</p>{nav.map(({href,label,icon:Icon})=><Link className={`mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold ${path===href?"bg-blue-50 text-blue-700":"text-slate-600 hover:bg-blue-50 hover:text-blue-700"}`} href={href} key={href}><Icon size={17}/>{label}</Link>)}<div className="mt-5 rounded-xl bg-slate-50 p-3"><p className="text-xs font-bold text-slate-700">Roles & access</p><p className="mt-1 text-xs leading-5 text-slate-500">Requester · Procurement · Approver</p></div></aside><section>{children}</section></div></div></Providers>; }
+const nav = [
+  { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/requests", label: "Purchase requests", icon: ClipboardList },
+  { href: "/agent", label: "AI Procurement Agent", icon: Bot },
+  { href: "/approvals", label: "Approvals", icon: UserCheck },
+];
+
+function Brand({ href, subtitle }: { href: string; subtitle: string }) {
+  return (
+    <Link href={href} className="flex items-center gap-3">
+      <span className="grid h-9 w-9 place-items-center rounded-xl bg-blue-600 text-white">
+        <ShieldCheck size={20} />
+      </span>
+      <span>
+        <b className="block text-sm text-ink">Acme Procurement</b>
+        <span className="text-xs text-slate-500">{subtitle}</span>
+      </span>
+    </Link>
+  );
+}
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
+  const router = useRouter();
+  const user = useSessionUser();
+  const authPage = path === "/login" || path === "/register";
+  const isActive = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
+
+  const logout = () => {
+    clearSession();
+    router.push("/login");
+  };
+
+  if (authPage) {
+    return (
+      <Providers>
+        <div className="min-h-screen bg-slate-50">
+          <header className="border-b border-slate-200 bg-white">
+            <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
+              <Brand href="/login" subtitle="Secure operations workspace" />
+              <span className="hidden text-xs font-bold text-slate-500 sm:inline">Enterprise Procurement Platform</span>
+            </div>
+          </header>
+          {children}
+        </div>
+      </Providers>
+    );
+  }
+
+  return (
+    <Providers>
+      <div className="min-h-screen">
+        <header className="border-b border-slate-200 bg-white">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-4">
+            <Brand href="/" subtitle="Agent Operations Console" />
+            <div className="flex items-center gap-3">
+              {user && (
+                <span className="hidden text-right text-xs leading-4 sm:block">
+                  <b className="block text-slate-700">{user.name}</b>
+                  <span className="text-slate-500">
+                    {ROLE_LABELS[user.role] ?? user.role} · {user.department}
+                  </span>
+                </span>
+              )}
+              <button onClick={logout} className="inline-flex items-center gap-2 text-sm font-bold text-slate-600 hover:text-slate-900">
+                <LogOut size={16} />
+                Sign out
+              </button>
+            </div>
+          </div>
+        </header>
+        <div className="mx-auto grid max-w-7xl grid-cols-[220px_1fr] gap-7 px-6 py-7 max-md:grid-cols-1">
+          <aside className="shell-card h-fit p-3">
+            <p className="px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">Workspace</p>
+            <nav aria-label="Main">
+              {nav.map(({ href, label, icon: Icon }) => (
+                <Link
+                  key={href}
+                  href={href}
+                  aria-current={isActive(href) ? "page" : undefined}
+                  className={`mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold ${
+                    isActive(href) ? "bg-blue-50 text-blue-700" : "text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                  }`}
+                >
+                  <Icon size={17} />
+                  {label}
+                </Link>
+              ))}
+            </nav>
+            <div className="mt-5 rounded-xl bg-slate-50 p-3">
+              <p className="text-xs font-bold text-slate-700">Policy v2.4</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Requester · Procurement · Approver</p>
+            </div>
+          </aside>
+          <section className="min-w-0">{children}</section>
+        </div>
+      </div>
+    </Providers>
+  );
+}

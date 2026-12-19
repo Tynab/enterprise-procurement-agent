@@ -1,20 +1,55 @@
 import axios from "axios";
-import type { AgentResponse, AuditEvent, Dashboard, PurchaseRequest, Quote, User } from "./types";
+import { clearSession, getToken } from "./session";
+import type { AgentResponse, AuditEvent, Dashboard, PurchaseRequest, Quote, RequestInput, TokenResponse, User } from "./types";
 
-const client = axios.create({ baseURL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api" });
-client.interceptors.request.use((config) => { if (typeof window !== "undefined") { const token = localStorage.getItem("access_token"); if (token) config.headers.Authorization = `Bearer ${token}`; } return config; });
+export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
+
+const client = axios.create({ baseURL: API_URL, timeout: 20_000 });
+// The AI agent may call the model several times; give it longer than ordinary requests.
+const AGENT_TIMEOUT = 120_000;
+
+client.interceptors.request.use((config) => {
+  const token = getToken();
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+
+client.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const isLogin = String(error?.config?.url ?? "").includes("/auth/login");
+    if (error?.response?.status === 401 && !isLogin && typeof window !== "undefined") {
+      // The session expired or the token is no longer valid: start over at the sign-in page.
+      clearSession();
+      if (!window.location.pathname.startsWith("/login")) {
+        const next = encodeURIComponent(window.location.pathname + window.location.search);
+        // A full page load on purpose: it also drops every cached query from the old session.
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+        window.location.assign(`/login?expired=1&next=${next}`);
+      }
+    }
+    return Promise.reject(error);
+  },
+);
+
 export const api = {
-  login: async (email:string,password:string) => (await client.post("/auth/login",{email,password})).data as {access_token:string;user:User},
-  register: async (data:{name:string;email:string;password:string;department:string}) => (await client.post("/auth/register",data)).data as {access_token:string;user:User},
-  dashboard: async () => (await client.get("/dashboard")).data as Dashboard,
-  requests: async () => (await client.get("/requests")).data as PurchaseRequest[],
-  request: async (id:number) => (await client.get(`/requests/${id}`)).data as PurchaseRequest,
-  createRequest: async (data:Record<string,unknown>) => (await client.post("/requests",data)).data as PurchaseRequest,
-  policyCheck: async (id:number) => (await client.post(`/requests/${id}/policy-check`)).data as PurchaseRequest,
-  quotes: async (id:number) => (await client.post(`/requests/${id}/quotes`)).data as Quote[],
-  selectQuote: async (id:number,quoteId:number) => (await client.post(`/requests/${id}/select-quote`,{quote_id:quoteId})).data as PurchaseRequest,
-  approve: async (id:number,comment:string) => (await client.post(`/requests/${id}/approve`,{comment})).data as PurchaseRequest,
-  reject: async (id:number,comment:string) => (await client.post(`/requests/${id}/reject`,{comment})).data as PurchaseRequest,
-  audit: async (id:number) => (await client.get(`/requests/${id}/audit`)).data as AuditEvent[],
-  askAgent: async (id:number,message:string) => (await client.post(`/requests/${id}/agent`,{message})).data as AgentResponse,
+  login: async (email: string, password: string) => (await client.post<TokenResponse>("/auth/login", { email, password })).data,
+  register: async (data: { name: string; email: string; password: string; department: string }) =>
+    (await client.post<TokenResponse>("/auth/register", data)).data,
+  authConfig: async () => (await client.get<{ allow_registration: boolean }>("/auth/config")).data,
+  me: async () => (await client.get<User>("/auth/me")).data,
+  dashboard: async () => (await client.get<Dashboard>("/dashboard")).data,
+  requests: async () => (await client.get<PurchaseRequest[]>("/requests", { params: { limit: 500 } })).data,
+  request: async (id: number) => (await client.get<PurchaseRequest>(`/requests/${id}`)).data,
+  createRequest: async (data: RequestInput) => (await client.post<PurchaseRequest>("/requests", data)).data,
+  updateRequest: async (id: number, data: RequestInput) => (await client.put<PurchaseRequest>(`/requests/${id}`, data)).data,
+  policyCheck: async (id: number) => (await client.post<PurchaseRequest>(`/requests/${id}/policy-check`)).data,
+  quotes: async (id: number) => (await client.post<Quote[]>(`/requests/${id}/quotes`)).data,
+  selectQuote: async (id: number, quoteId: number) =>
+    (await client.post<PurchaseRequest>(`/requests/${id}/select-quote`, { quote_id: quoteId })).data,
+  approve: async (id: number, comment: string) => (await client.post<PurchaseRequest>(`/requests/${id}/approve`, { comment })).data,
+  reject: async (id: number, comment: string) => (await client.post<PurchaseRequest>(`/requests/${id}/reject`, { comment })).data,
+  audit: async (id: number) => (await client.get<AuditEvent[]>(`/requests/${id}/audit`)).data,
+  askAgent: async (id: number, message: string) =>
+    (await client.post<AgentResponse>(`/requests/${id}/agent`, { message }, { timeout: AGENT_TIMEOUT })).data,
 };
