@@ -42,6 +42,10 @@ def verify_password(password: str, password_hash: str) -> bool:
     return hmac.compare_digest(legacy, password_hash)
 
 
+def revoke_tokens(user: User) -> None:
+    user.token_version = (user.token_version or 0) + 1
+
+
 def needs_rehash(password_hash: str) -> bool:
     if not password_hash.startswith(f"{HASH_SCHEME}$"):
         return True
@@ -67,20 +71,26 @@ def _sign(encoded: str) -> str:
 def create_token(user: User, now: datetime | None = None) -> str:
     now = now or datetime.now(UTC)
     expires = now + timedelta(minutes=settings.access_token_minutes)
-    payload = {"sub": str(user.id), "role": user.role.value, "iat": int(now.timestamp()), "exp": int(expires.timestamp())}
+    payload = {
+        "sub": str(user.id),
+        "ver": user.token_version or 0,
+        "role": user.role.value,
+        "iat": int(now.timestamp()),
+        "exp": int(expires.timestamp()),
+    }
     encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
     return f"{encoded}.{_sign(encoded)}"
 
 
-def decode_token(token: str) -> int:
-    """Return the user id inside a valid token, or raise ValueError."""
+def decode_token(token: str) -> tuple[int, int]:
+    """Return (user id, token version) from a valid token, or raise ValueError."""
     encoded, signature = token.rsplit(".", 1)
     if not hmac.compare_digest(signature, _sign(encoded)):
         raise ValueError("Invalid signature")
     payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
     if int(payload["exp"]) <= int(datetime.now(UTC).timestamp()):
         raise ValueError("Expired token")
-    return int(payload["sub"])
+    return int(payload["sub"]), int(payload.get("ver", 0))
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -91,12 +101,13 @@ def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bear
     if credentials is None:
         raise _unauthorized("Not authenticated")
     try:
-        user_id = decode_token(credentials.credentials)
+        user_id, version = decode_token(credentials.credentials)
     except (ValueError, TypeError, KeyError, UnicodeDecodeError, json.JSONDecodeError):
         raise _unauthorized("Invalid or expired access token") from None
     user = db.get(User, user_id)
-    if not user:
-        raise _unauthorized("User not found")
+    # A disabled account, or a token issued before a password/role change, no longer works.
+    if not user or not user.is_active or (user.token_version or 0) != version:
+        raise _unauthorized("Invalid or expired access token")
     return user
 
 

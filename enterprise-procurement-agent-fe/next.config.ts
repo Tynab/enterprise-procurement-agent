@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
-const apiOrigin = new URL(apiUrl).origin;
+// A relative URL such as "/api" (API behind the same reverse proxy) is already covered by 'self'.
+const apiOrigin = /^https?:\/\//.test(apiUrl) ? new URL(apiUrl).origin : "";
 const isDev = process.env.NODE_ENV !== "production";
 
 // Next.js injects small inline scripts, so script-src needs 'unsafe-inline' without a nonce setup.
@@ -11,7 +12,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  `connect-src 'self' ${apiOrigin}${isDev ? " ws:" : ""}`,
+  `connect-src 'self'${apiOrigin ? ` ${apiOrigin}` : ""}${isDev ? " ws:" : ""}`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

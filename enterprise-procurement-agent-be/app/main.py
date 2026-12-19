@@ -7,7 +7,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .database import Base, SessionLocal, engine, get_db
+from .database import SessionLocal, get_db
+from .migrate import run_migrations
 from .routers import auth, dashboard, requests
 from .schemas import HealthOut
 from .seed import seed
@@ -17,7 +18,8 @@ logger = logging.getLogger("procurement")
 
 
 def init_database() -> None:
-    Base.metadata.create_all(bind=engine)
+    if settings.auto_migrate:
+        run_migrations()
     if settings.seed_demo_data:
         with SessionLocal() as session:
             if seed(session):

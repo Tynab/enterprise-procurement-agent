@@ -1,5 +1,6 @@
 import re
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator
@@ -44,6 +45,11 @@ class RegisterInput(Input):
         return value.lower()
 
 
+class ChangePasswordInput(Input):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -63,7 +69,7 @@ class RequestInput(Input):
     title: str = Field(min_length=4, max_length=200)
     category: str = Field(min_length=2, max_length=100)
     quantity: int = Field(gt=0, le=10_000)
-    estimated_amount: float = Field(gt=0, le=MAX_AMOUNT, allow_inf_nan=False)
+    estimated_amount: Decimal = Field(gt=0, le=MAX_AMOUNT, max_digits=18, decimal_places=2, allow_inf_nan=False)
     cost_center: str = Field(min_length=2, max_length=80)
     business_justification: str = Field(min_length=10, max_length=4000)
 

@@ -13,11 +13,19 @@ const DEFAULT_QUESTION = "Hãy tóm tắt trạng thái, các rủi ro và bư�
 
 function AgentConsole() {
   const params = useSearchParams();
-  const requests = useQuery({ queryKey: ["requests"], queryFn: api.requests });
+  const requests = useQuery({ queryKey: ["requests", { limit: 100 }], queryFn: () => api.requests({ limit: 100 }) });
   const [requestId, setRequestId] = useState<number | undefined>(() => Number(params.get("id")) || undefined);
+  const listed = requests.data?.items ?? [];
+  // A request opened by link may be older than the 100 listed; fetch it on its own.
+  const single = useQuery({
+    queryKey: ["request", requestId],
+    queryFn: () => api.request(requestId!),
+    enabled: Boolean(requestId) && requests.isSuccess && !listed.some((r) => r.id === requestId),
+  });
+  const options = single.data && !listed.some((r) => r.id === single.data.id) ? [single.data, ...listed] : listed;
   const [message, setMessage] = useState(DEFAULT_QUESTION);
   const ask = useMutation({ mutationFn: (vars: { id: number; message: string }) => api.askAgent(vars.id, vars.message) });
-  const selected = requests.data?.find((request) => request.id === requestId);
+  const selected = options.find((request) => request.id === requestId);
   const canAsk = Boolean(selected) && !ask.isPending && message.trim().length >= 3;
 
   const submit = () => {
@@ -50,13 +58,13 @@ function AgentConsole() {
             }}
           >
             <option value="">Chọn một yêu cầu</option>
-            {requests.data?.map((request) => (
+            {options.map((request) => (
               <option key={request.id} value={request.id}>
                 {request.reference} · {request.title}
               </option>
             ))}
           </select>
-          <ErrorNote error={requests.error} />
+          <ErrorNote error={requests.error ?? single.error} />
           {selected && (
             <div className="mt-5 rounded-xl bg-slate-50 p-4">
               <p className="font-bold">{selected.title}</p>

@@ -2,16 +2,17 @@
 import { Suspense, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Loader2, Plus, ShieldCheck } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, ShieldCheck } from "lucide-react";
 import { AuthGate } from "@/components/auth-gate";
 import { ErrorNote } from "@/components/error-note";
 import { EMPTY_REQUEST, RequestForm } from "@/components/request-form";
+import { Spinner } from "@/components/spinner";
 import { StatusBadge } from "@/components/status-badge";
 import { api } from "@/lib/api";
-import { dateTime, money } from "@/lib/format";
-import type { PurchaseRequest, RequestInput, User } from "@/lib/types";
+import { STATUS_LABELS, dateTime, money } from "@/lib/format";
+import type { PurchaseRequest, RequestInput, RequestStatus, User } from "@/lib/types";
 
-const DEFAULT_COMMENT = "Đề xuất đáp ứng policy, ngân sách và scorecard.";
+const PAGE_SIZE = 20;
 
 function useRefresh(id?: number) {
   const qc = useQueryClient();
@@ -28,34 +29,35 @@ function useRefresh(id?: number) {
 
 function RequestDetail({ id, user, onClose }: { id: number; user: User; onClose: () => void }) {
   const refresh = useRefresh(id);
-  const [comment, setComment] = useState(DEFAULT_COMMENT);
+  // Empty on purpose: the approver writes the reason that goes into the audit trail.
+  const [comment, setComment] = useState("");
   const [editing, setEditing] = useState(false);
   const query = useQuery({ queryKey: ["request", id], queryFn: () => api.request(id) });
   const audit = useQuery({ queryKey: ["audit", id], queryFn: () => api.audit(id) });
 
-  const policy = useMutation({ mutationFn: () => api.policyCheck(id), onSuccess: refresh });
-  const quotes = useMutation({ mutationFn: () => api.quotes(id), onSuccess: () => refresh() });
-  const select = useMutation({ mutationFn: (quoteId: number) => api.selectQuote(id, quoteId), onSuccess: refresh });
-  const approve = useMutation({ mutationFn: () => api.approve(id, comment.trim()), onSuccess: refresh });
-  const reject = useMutation({ mutationFn: () => api.reject(id, comment.trim()), onSuccess: refresh });
+  // Reload after every attempt, failed ones included: a 409 means someone else changed the
+  // request, and the screen should show its new state rather than stale buttons.
+  const settled = { onSettled: () => refresh() };
+  const policy = useMutation({ mutationFn: () => api.policyCheck(id), ...settled });
+  const quotes = useMutation({ mutationFn: () => api.quotes(id), ...settled });
+  const select = useMutation({ mutationFn: (quoteId: number) => api.selectQuote(id, quoteId), ...settled });
+  const approve = useMutation({ mutationFn: () => api.approve(id, comment.trim()), ...settled });
+  const reject = useMutation({ mutationFn: () => api.reject(id, comment.trim()), ...settled });
   const resubmit = useMutation({
     mutationFn: (data: RequestInput) => api.updateRequest(id, data),
-    onSuccess: (updated) => {
-      refresh(updated);
-      setEditing(false);
-    },
+    onSuccess: () => setEditing(false),
+    ...settled,
   });
   const mutations = [policy, quotes, select, approve, reject, resubmit];
   const busy = mutations.some((m) => m.isPending);
   const lastError = mutations.find((m) => m.isError)?.error;
+  /** Clear old errors before a new action, so a past failure is not shown next to a new result. */
+  const start = (action: () => void) => {
+    mutations.forEach((m) => m.reset());
+    action();
+  };
 
-  if (query.isLoading) {
-    return (
-      <div className="shell-card p-8">
-        <Loader2 className="animate-spin text-blue-600" />
-      </div>
-    );
-  }
+  if (query.isLoading) return <Spinner />;
   if (!query.data) {
     return (
       <div className="shell-card p-6">
@@ -113,18 +115,18 @@ function RequestDetail({ id, user, onClose }: { id: number; user: User; onClose:
 
       <div className="mt-6 flex flex-wrap gap-3">
         {user.role === "procurement" && item.status === "policy_review" && (
-          <button className="btn-primary" disabled={busy} onClick={() => policy.mutate()}>
+          <button className="btn-primary" disabled={busy} onClick={() => start(() => policy.mutate())}>
             <ShieldCheck size={16} />
             Run policy check
           </button>
         )}
         {user.role === "procurement" && item.status === "sourcing" && item.quotes.length === 0 && (
-          <button className="btn-primary" disabled={busy} onClick={() => quotes.mutate()}>
+          <button className="btn-primary" disabled={busy} onClick={() => start(() => quotes.mutate())}>
             Lấy báo giá song song
           </button>
         )}
         {user.role === "requester" && item.requester_id === user.id && item.status === "needs_info" && !editing && (
-          <button className="btn-primary" disabled={busy} onClick={() => setEditing(true)}>
+          <button className="btn-primary" disabled={busy} onClick={() => start(() => setEditing(true))}>
             Sửa và gửi lại
           </button>
         )}
@@ -138,7 +140,7 @@ function RequestDetail({ id, user, onClose }: { id: number; user: User; onClose:
             initial={item}
             submitLabel="Gửi lại để kiểm tra policy"
             pending={resubmit.isPending}
-            onSubmit={(data) => resubmit.mutate(data)}
+            onSubmit={(data) => start(() => resubmit.mutate(data))}
             onCancel={() => setEditing(false)}
           />
         </div>
@@ -157,7 +159,12 @@ function RequestDetail({ id, user, onClose }: { id: number; user: User; onClose:
                 </p>
                 <p className="mt-2 text-xs font-bold text-slate-600">Compliance: {q.compliance_status}</p>
                 {user.role === "procurement" && item.status === "sourcing" && q.compliance_status === "approved" && (
-                  <button className="btn-secondary mt-4 w-full" disabled={busy} onClick={() => select.mutate(q.id)}>
+                  <button
+                    className="btn-secondary mt-4 w-full"
+                    disabled={busy}
+                    aria-label={`Chọn đề xuất của ${q.vendor_name}`}
+                    onClick={() => start(() => select.mutate(q.id))}
+                  >
                     Chọn đề xuất
                   </button>
                 )}
@@ -171,14 +178,20 @@ function RequestDetail({ id, user, onClose }: { id: number; user: User; onClose:
         <div className="mt-7 rounded-xl border border-amber-200 bg-amber-50 p-5">
           <h3 className="font-bold">Human approval required</h3>
           <label className="mt-3 block">
-            <span className="field-label">Ghi chú quyết định</span>
-            <textarea className="field-input" maxLength={1000} value={comment} onChange={(e) => setComment(e.target.value)} />
+            <span className="field-label">Lý do quyết định (bắt buộc, ít nhất 3 ký tự)</span>
+            <textarea
+              className="field-input"
+              maxLength={1000}
+              value={comment}
+              placeholder="Ví dụ: đúng policy, nằm trong ngân sách, nhà cung cấp có điểm cao nhất."
+              onChange={(e) => setComment(e.target.value)}
+            />
           </label>
           <div className="mt-3 flex gap-3">
-            <button className="btn-primary" disabled={busy || !commentOk} onClick={() => approve.mutate()}>
+            <button className="btn-primary" disabled={busy || !commentOk} onClick={() => start(() => approve.mutate())}>
               Approve & create PR
             </button>
-            <button className="btn-secondary" disabled={busy || !commentOk} onClick={() => reject.mutate()}>
+            <button className="btn-secondary" disabled={busy || !commentOk} onClick={() => start(() => reject.mutate())}>
               Reject
             </button>
           </div>
@@ -209,10 +222,28 @@ function Requests({ user }: { user: User }) {
   const params = useSearchParams();
   const refresh = useRefresh();
   const selectedId = Number(params.get("id")) || null;
+  const page = Math.max(Number(params.get("page")) || 1, 1);
+  const statusParam = params.get("status");
+  const status = statusParam && statusParam in STATUS_LABELS ? (statusParam as RequestStatus) : undefined;
   const [showForm, setShowForm] = useState(false);
-  const list = useQuery({ queryKey: ["requests"], queryFn: api.requests });
+  const list = useQuery({
+    queryKey: ["requests", { status, page }],
+    queryFn: () => api.requests({ status, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
+    placeholderData: (previous) => previous,
+  });
+  const total = list.data?.total ?? 0;
+  const pages = Math.max(Math.ceil(total / PAGE_SIZE), 1);
 
-  const open = (id: number | null) => router.push(id ? `${pathname}?id=${id}` : pathname);
+  const go = (changes: Record<string, string | number | null | undefined>) => {
+    const next = new URLSearchParams(params.toString());
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === null || value === undefined || value === "") next.delete(key);
+      else next.set(key, String(value));
+    }
+    const query = next.toString();
+    router.push(query ? `${pathname}?${query}` : pathname);
+  };
+  const open = (id: number | null) => go({ id });
   const create = useMutation({
     mutationFn: (data: RequestInput) => api.createRequest(data),
     onSuccess: (created) => {
@@ -238,6 +269,21 @@ function Requests({ user }: { user: User }) {
             New request
           </button>
         )}
+      </div>
+
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-sm text-slate-600">
+          <span>Trạng thái</span>
+          <select className="field-input w-auto py-2" value={status ?? ""} onChange={(e) => go({ status: e.target.value, page: null })}>
+            <option value="">Tất cả</option>
+            {Object.entries(STATUS_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="text-sm text-slate-500">{total} yêu cầu</span>
       </div>
 
       {showForm && (
@@ -272,8 +318,8 @@ function Requests({ user }: { user: User }) {
             <tbody>
               {list.isLoading ? (
                 <tr>
-                  <td className="px-5 py-7" colSpan={6}>
-                    Loading...
+                  <td className="px-5 py-7" colSpan={6} role="status">
+                    Đang tải...
                   </td>
                 </tr>
               ) : list.isError ? (
@@ -282,14 +328,14 @@ function Requests({ user }: { user: User }) {
                     <ErrorNote error={list.error} />
                   </td>
                 </tr>
-              ) : list.data?.length === 0 ? (
+              ) : list.data?.items.length === 0 ? (
                 <tr>
                   <td className="px-5 py-7 text-slate-500" colSpan={6}>
                     Chưa có yêu cầu nào.
                   </td>
                 </tr>
               ) : (
-                list.data?.map((r) => (
+                list.data?.items.map((r) => (
                   <tr className="border-t border-slate-100" key={r.id}>
                     <td className="px-5 py-4 font-mono text-xs">{r.reference}</td>
                     <td className="px-5 py-4 font-semibold">
@@ -304,8 +350,12 @@ function Requests({ user }: { user: User }) {
                       <StatusBadge status={r.status} />
                     </td>
                     <td className="px-5 py-4">
-                      <button className="inline-flex items-center gap-1 text-sm font-bold text-blue-600" onClick={() => open(r.id)}>
-                        Open <ChevronRight size={15} />
+                      <button
+                        className="inline-flex items-center gap-1 text-sm font-bold text-blue-600"
+                        aria-label={`Open ${r.reference}`}
+                        onClick={() => open(r.id)}
+                      >
+                        Open <ChevronRight size={15} aria-hidden="true" />
                       </button>
                     </td>
                   </tr>
@@ -314,6 +364,19 @@ function Requests({ user }: { user: User }) {
             </tbody>
           </table>
         </div>
+        {pages > 1 && (
+          <nav aria-label="Phân trang" className="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-sm">
+            <button className="btn-secondary py-1.5" disabled={page <= 1} onClick={() => go({ page: page - 1 })}>
+              <ChevronLeft size={15} aria-hidden="true" /> Trước
+            </button>
+            <span className="text-slate-500">
+              Trang {page} / {pages}
+            </span>
+            <button className="btn-secondary py-1.5" disabled={page >= pages} onClick={() => go({ page: page + 1 })}>
+              Sau <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          </nav>
+        )}
       </div>
     </>
   );

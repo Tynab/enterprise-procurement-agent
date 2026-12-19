@@ -2,6 +2,9 @@
 
 import json
 import logging
+import threading
+import time
+from decimal import Decimal
 
 from fastapi import HTTPException
 
@@ -11,6 +14,9 @@ from .models import PurchaseRequest, User
 logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 4
+# Bounds how many worker threads can sit waiting on OpenAI at once, so slow model calls
+# cannot starve the rest of the API (sign-in included).
+_slots = threading.BoundedSemaphore(max(settings.agent_max_concurrency, 1))
 NO_ARGS = {"type": "object", "properties": {}, "additionalProperties": False}
 TOOLS = [
     {"type": "function", "name": "get_request_facts", "strict": True, "parameters": NO_ARGS,
@@ -83,7 +89,13 @@ def make_client():
     """Build the OpenAI client. Tests replace this function with a fake."""
     from openai import OpenAI
 
-    return OpenAI(api_key=settings.openai_api_key, timeout=settings.openai_timeout_seconds, max_retries=2)
+    return OpenAI(api_key=settings.openai_api_key, timeout=settings.openai_timeout_seconds, max_retries=1)
+
+
+def _json_default(value: object) -> object:
+    if isinstance(value, Decimal):
+        return float(value)
+    raise TypeError(f"Cannot serialise {type(value).__name__}")
 
 
 def answer_procurement_question(item: PurchaseRequest, user: User, message: str) -> tuple[str, list[str]]:
@@ -95,11 +107,24 @@ def answer_procurement_question(item: PurchaseRequest, user: User, message: str)
     except ImportError as exc:  # pragma: no cover - the SDK is a pinned dependency
         raise HTTPException(status_code=503, detail="OpenAI SDK is not installed on the server.") from exc
 
+    if not _slots.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="The AI agent is busy right now. Please try again in a moment.")
+    try:
+        return _run(item, user, message, openai.APIError)
+    finally:
+        _slots.release()
+
+
+def _run(item: PurchaseRequest, user: User, message: str, api_error: type[Exception]) -> tuple[str, list[str]]:
     client = make_client()
+    deadline = time.monotonic() + settings.agent_total_timeout_seconds
     conversation: list[object] = [{"role": "user", "content": message}]
     tools_used: list[str] = []
     try:
         for _ in range(MAX_ROUNDS):
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                raise HTTPException(status_code=504, detail="AI agent took too long to answer. Please try a shorter question.")
             response = client.responses.create(
                 model=settings.openai_model,
                 instructions=INSTRUCTIONS,
@@ -108,6 +133,7 @@ def answer_procurement_question(item: PurchaseRequest, user: User, message: str)
                 tool_choice="required" if not tools_used else "auto",
                 max_output_tokens=settings.openai_max_output_tokens,
                 safety_identifier=f"user-{user.id}",
+                timeout=min(settings.openai_timeout_seconds, remaining),
             )
             calls = [output for output in response.output if output.type == "function_call"]
             if not calls:
@@ -121,9 +147,13 @@ def answer_procurement_question(item: PurchaseRequest, user: User, message: str)
                 if call.name not in tools_used:
                     tools_used.append(call.name)
                 conversation.append(
-                    {"type": "function_call_output", "call_id": call.call_id, "output": json.dumps(result, ensure_ascii=False)}
+                    {
+                        "type": "function_call_output",
+                        "call_id": call.call_id,
+                        "output": json.dumps(result, ensure_ascii=False, default=_json_default),
+                    }
                 )
-    except openai.APIError:
+    except api_error:
         logger.exception("OpenAI request failed for request %s", item.reference)
         raise HTTPException(status_code=502, detail="AI agent is temporarily unavailable. Please try again later.") from None
     raise HTTPException(status_code=502, detail="AI agent exceeded its safe tool-call limit.")

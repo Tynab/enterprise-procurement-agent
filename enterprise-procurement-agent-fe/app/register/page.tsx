@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserPlus } from "lucide-react";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
@@ -10,6 +10,7 @@ import { saveSession } from "@/lib/session";
 
 export default function RegisterPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [form, setForm] = useState({ name: "", email: "", department: "Product", password: "" });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -22,6 +23,7 @@ export default function RegisterPage() {
     setLoading(true);
     try {
       const result = await api.register(form);
+      queryClient.clear();
       saveSession(result.access_token, result.user);
       router.push("/");
     } catch (err) {

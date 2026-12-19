@@ -2,10 +2,11 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, LockKeyhole } from "lucide-react";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
+import { safeNext } from "@/lib/navigation";
 import { saveSession } from "@/lib/session";
 
 const SHOW_DEMO = process.env.NEXT_PUBLIC_SHOW_DEMO_LOGIN === "true";
@@ -16,14 +17,10 @@ const demos = [
   { label: "Lan Pham · Approver", email: "lan.pham@acme.local" },
 ];
 
-/** Only follow same-site paths after sign-in, never another origin. */
-function safeNext(value: string | null) {
-  return value && value.startsWith("/") && !value.startsWith("//") ? value : "/";
-}
-
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
+  const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -36,8 +33,9 @@ function LoginForm() {
     setLoading(true);
     try {
       const result = await api.login(email.trim(), password);
+      queryClient.clear();
       saveSession(result.access_token, result.user);
-      router.push(safeNext(params.get("next")));
+      router.push(safeNext(params.get("next"), window.location.origin));
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response?.status;
       setError(status === 401 ? "Email hoặc mật khẩu không chính xác. Vui lòng thử lại." : errorMessage(err));

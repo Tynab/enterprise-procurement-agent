@@ -1,3 +1,4 @@
+from decimal import Decimal
 from uuid import uuid4
 
 from fastapi import HTTPException, status
@@ -7,11 +8,10 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .config import POLICY_VERSION
 from .database import utcnow
-from .models import AuditEvent, PurchaseRequest, Quote, RequestStatus, Role, User
+from .models import AuditEvent, CostCenter, PurchaseRequest, Quote, RequestStatus, Role, User
 from .schemas import AuditOut, RequestInput, RequestOut
 
-# Annual budget per cost center (VND). Simulated; a real deployment would read the ERP.
-BUDGETS = {"PRODUCT": 420_000_000, "ENGINEERING": 650_000_000, "HR": 180_000_000}
+ID_ATTEMPTS = 5  # retries when a random reference or PR number collides with an existing one
 APPROVED_CATEGORIES = {"laptop", "monitor", "software", "saas", "office equipment", "thiết bị văn phòng"}
 # Requests in these states hold part of their cost center's budget.
 COMMITTED_STATUSES = (RequestStatus.SOURCING, RequestStatus.PENDING_APPROVAL, RequestStatus.PR_CREATED)
@@ -94,7 +94,6 @@ def _transition(db: Session, item: PurchaseRequest, expected: RequestStatus, new
         .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:
-        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="The request was changed by someone else. Reload and try again."
         )
@@ -106,7 +105,22 @@ def _require_status(item: PurchaseRequest, expected: RequestStatus, detail: str)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
-def committed_amount(db: Session, cost_center: str, exclude_id: int | None = None) -> float:
+def lock_cost_center(db: Session, cost_center: str) -> None:
+    """Serialise budget decisions for one cost center.
+
+    Writing the cost center row takes a row lock on PostgreSQL (and the database write lock on
+    SQLite) until the transaction ends, so a second decision for the same cost center waits
+    and then reads the budget the first one left, instead of both spending the same money.
+    """
+    db.execute(
+        update(CostCenter)
+        .where(CostCenter.code == cost_center)
+        .values(lock_version=CostCenter.lock_version + 1)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def committed_amount(db: Session, cost_center: str, exclude_id: int | None = None) -> Decimal:
     """Budget already held by other requests of this cost center.
 
     A request holds its selected quote's total once one is chosen, otherwise its estimate.
@@ -120,12 +134,15 @@ def committed_amount(db: Session, cost_center: str, exclude_id: int | None = Non
     )
     if exclude_id is not None:
         query = query.where(PurchaseRequest.id != exclude_id)
-    return float(db.execute(query).scalar_one())
+    return Decimal(str(db.execute(query).scalar_one()))
 
 
-def available_budget(db: Session, item: PurchaseRequest) -> float:
-    total = BUDGETS.get(item.cost_center.strip().upper(), 0)
-    return max(total - committed_amount(db, item.cost_center, exclude_id=item.id), 0)
+def available_budget(db: Session, item: PurchaseRequest) -> Decimal:
+    """Remaining budget for item's cost center. Call lock_cost_center first in a decision."""
+    budget = db.execute(select(CostCenter.annual_budget).where(CostCenter.code == item.cost_center)).scalar_one_or_none()
+    if budget is None:
+        return Decimal(0)
+    return max(Decimal(str(budget)) - committed_amount(db, item.cost_center, exclude_id=item.id), Decimal(0))
 
 
 def create_request(db: Session, payload: RequestInput, user: User) -> PurchaseRequest:
@@ -153,6 +170,7 @@ def resubmit_request(db: Session, item: PurchaseRequest, payload: RequestInput, 
 def run_policy_check(db: Session, item: PurchaseRequest, actor: User) -> PurchaseRequest:
     _require_status(item, RequestStatus.POLICY_REVIEW, "Policy check only runs on requests waiting for policy review")
     normalized = item.category.strip().lower()
+    lock_cost_center(db, item.cost_center)
     available = available_budget(db, item)
     category_ok = normalized in APPROVED_CATEGORIES
     budget_ok = item.estimated_amount <= available
@@ -190,7 +208,7 @@ def generate_quotes(db: Session, item: PurchaseRequest, actor: User) -> list[Quo
         return item.quotes
     factor = max(item.quantity / 12, 0.4)
     quotes = [
-        Quote(request_id=item.id, vendor_name=name, total_amount=round(amount * factor), delivery_days=days,
+        Quote(request_id=item.id, vendor_name=name, total_amount=Decimal(round(amount * factor)), delivery_days=days,
               warranty_months=warranty, compliance_status=compliance, score=score)
         for name, amount, days, warranty, compliance, score in QUOTE_TEMPLATES
     ]  # fmt: skip
@@ -215,6 +233,7 @@ def select_quote(db: Session, item: PurchaseRequest, quote_id: int, actor: User)
         raise HTTPException(status_code=404, detail="Quote does not belong to this request")
     if quote.compliance_status != "approved":
         raise HTTPException(status_code=409, detail="Selected vendor requires compliance review")
+    lock_cost_center(db, item.cost_center)
     available = available_budget(db, item)
     if quote.total_amount > available:
         raise HTTPException(
@@ -233,12 +252,23 @@ def select_quote(db: Session, item: PurchaseRequest, quote_id: int, actor: User)
 
 def decision(db: Session, item: PurchaseRequest, approved: bool, comment: str, actor: User) -> PurchaseRequest:
     _require_status(item, RequestStatus.PENDING_APPROVAL, "Request is not pending approval")
+    now = utcnow()
     if approved:
-        pr_number = f"PR-{utcnow():%Y}-{uuid4().hex[:8].upper()}"
-        _transition(db, item, RequestStatus.PENDING_APPROVAL, RequestStatus.PR_CREATED, pr_number=pr_number)
+        for _ in range(ID_ATTEMPTS):
+            pr_number = f"PR-{now:%Y}-{uuid4().hex[:8].upper()}"
+            try:
+                with db.begin_nested():
+                    _transition(
+                        db, item, RequestStatus.PENDING_APPROVAL, RequestStatus.PR_CREATED, pr_number=pr_number, decided_at=now
+                    )
+                break
+            except IntegrityError:
+                continue  # PR number already used; draw another
+        else:
+            raise HTTPException(status_code=503, detail="Could not allocate a PR number. Please try again.")
         audit(db, item, actor, "approved", f"Approved. {pr_number} created in ERP simulation. Comment: {comment}")
     else:
-        _transition(db, item, RequestStatus.PENDING_APPROVAL, RequestStatus.REJECTED)
+        _transition(db, item, RequestStatus.PENDING_APPROVAL, RequestStatus.REJECTED, decided_at=now)
         audit(db, item, actor, "rejected", f"Rejected by approver. Comment: {comment}")
     return item
 

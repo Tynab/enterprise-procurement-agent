@@ -1,17 +1,18 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Bot, ClipboardList, LayoutDashboard, LogOut, ShieldCheck, UserCheck } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Bot, ClipboardList, KeyRound, LayoutDashboard, LogOut, ShieldCheck, UserCheck } from "lucide-react";
 import { ROLE_LABELS } from "@/lib/format";
 import { clearSession } from "@/lib/session";
 import { useSessionUser } from "@/lib/use-session";
-import { Providers } from "./providers";
 
 const nav = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/requests", label: "Purchase requests", icon: ClipboardList },
   { href: "/agent", label: "AI Procurement Agent", icon: Bot },
   { href: "/approvals", label: "Approvals", icon: UserCheck },
+  { href: "/account", label: "Tài khoản", icon: KeyRound },
 ];
 
 function Brand({ href, subtitle }: { href: string; subtitle: string }) {
@@ -31,19 +32,21 @@ function Brand({ href, subtitle }: { href: string; subtitle: string }) {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const user = useSessionUser();
   const authPage = path === "/login" || path === "/register";
   const isActive = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
 
   const logout = () => {
     clearSession();
+    // Drop every cached answer, so the next person on this browser never sees this user's data.
+    queryClient.clear();
     router.push("/login");
   };
 
   if (authPage) {
     return (
-      <Providers>
-        <div className="min-h-screen bg-slate-50">
+      <div className="min-h-screen bg-slate-50">
           <header className="border-b border-slate-200 bg-white">
             <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
               <Brand href="/login" subtitle="Secure operations workspace" />
@@ -51,25 +54,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </header>
           {children}
-        </div>
-      </Providers>
+      </div>
     );
   }
 
   return (
-    <Providers>
-      <div className="min-h-screen">
+    <div className="min-h-screen">
         <header className="border-b border-slate-200 bg-white">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-4">
             <Brand href="/" subtitle="Agent Operations Console" />
             <div className="flex items-center gap-3">
               {user && (
-                <span className="hidden text-right text-xs leading-4 sm:block">
+                <Link href="/account" className="hidden text-right text-xs leading-4 hover:underline sm:block" title="Tài khoản">
                   <b className="block text-slate-700">{user.name}</b>
                   <span className="text-slate-500">
                     {ROLE_LABELS[user.role] ?? user.role} · {user.department}
                   </span>
-                </span>
+                </Link>
               )}
               <button onClick={logout} className="inline-flex items-center gap-2 text-sm font-bold text-slate-600 hover:text-slate-900">
                 <LogOut size={16} />
@@ -103,7 +104,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </aside>
           <section className="min-w-0">{children}</section>
         </div>
-      </div>
-    </Providers>
+    </div>
   );
 }

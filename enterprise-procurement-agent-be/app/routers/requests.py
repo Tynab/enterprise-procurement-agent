@@ -85,6 +85,7 @@ def ask_agent(request_id: int, payload: AgentMessageInput, db: Session = Depends
     item = visible_request(db, request_id, user)
     limits.agent_per_minute.hit(f"user:{user.id}")
     limits.agent_per_day.hit(f"user:{user.id}")
+    limits.agent_global_per_day.hit("all")
     # The model call can take a while. Detach the loaded rows and end the read transaction so
     # the database connection goes back to the pool instead of waiting on OpenAI.
     db.expunge_all()

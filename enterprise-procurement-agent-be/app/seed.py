@@ -3,7 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import PurchaseRequest, RequestStatus, Role, User
+from .models import CostCenter, PurchaseRequest, RequestStatus, Role, User
 from .security import hash_password
 from .services import audit, reference, run_policy_check
 
@@ -13,6 +13,7 @@ DEMO_USERS = [
     ("Minh Tran", "minh.tran@acme.local", Role.PROCUREMENT, "Procurement"),
     ("Lan Pham", "lan.pham@acme.local", Role.APPROVER, "Finance"),
 ]
+DEMO_BUDGETS = [("PRODUCT", "Product", 420_000_000), ("ENGINEERING", "Engineering", 650_000_000), ("HR", "HR", 180_000_000)]
 
 
 def seed(db: Session) -> bool:
@@ -24,6 +25,9 @@ def seed(db: Session) -> bool:
         for name, email, role, department in DEMO_USERS
     ]
     db.add_all(users)
+    for code, name, budget in DEMO_BUDGETS:
+        if db.get(CostCenter, code) is None:
+            db.add(CostCenter(code=code, name=name, annual_budget=budget))
     db.flush()
     requester, procurement, _approver = users
     item = PurchaseRequest(
