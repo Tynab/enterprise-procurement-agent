@@ -10,8 +10,13 @@ import { money } from "@/lib/format";
 import type { User } from "@/lib/types";
 
 function Approvals({ user }: { user: User }) {
-  const { data, isLoading, error } = useQuery({ queryKey: ["requests"], queryFn: api.requests });
-  const pending = data?.filter((r) => r.status === "pending_approval") ?? [];
+  // Ask the API for pending requests only, so none drop off the end of a long list.
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["requests", { status: "pending_approval" }],
+    queryFn: () => api.requests({ status: "pending_approval", limit: 200 }),
+  });
+  const pending = data?.items ?? [];
+  const total = data?.total ?? 0;
   const selectedTotal = pending.reduce((sum, r) => sum + (r.quotes.find((q) => q.is_selected)?.total_amount ?? r.estimated_amount), 0);
 
   return (
@@ -28,13 +33,15 @@ function Approvals({ user }: { user: User }) {
       <div className="mt-7 grid gap-4 md:grid-cols-2">
         <div className="shell-card p-5">
           <Clock3 className="text-amber-600" />
-          <p className="mt-5 text-3xl font-bold">{pending.length}</p>
+          <p className="mt-5 text-3xl font-bold">{total}</p>
           <p className="text-sm text-slate-500">Waiting for decision</p>
         </div>
         <div className="shell-card p-5">
           <Wallet className="text-emerald-600" />
           <p className="mt-5 text-3xl font-bold">{money(selectedTotal)}</p>
-          <p className="text-sm text-slate-500">Tổng giá trị báo giá đã chọn đang chờ duyệt</p>
+          <p className="text-sm text-slate-500">
+            Tổng giá trị báo giá đã chọn đang chờ duyệt{total > pending.length ? ` (${pending.length} yêu cầu mới nhất)` : ""}
+          </p>
         </div>
       </div>
       <div className="shell-card mt-6 divide-y divide-slate-100">
@@ -58,7 +65,7 @@ function Approvals({ user }: { user: User }) {
               </div>
               <div className="flex items-center gap-3">
                 <StatusBadge status={r.status} />
-                <Link href={`/requests?id=${r.id}`} className="btn-primary">
+                <Link href={`/requests?id=${r.id}`} className="btn-primary" aria-label={`Review ${r.reference}`}>
                   Review request
                 </Link>
               </div>

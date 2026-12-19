@@ -1,9 +1,10 @@
 "use client";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, ClipboardList, Loader2 } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, ClipboardList } from "lucide-react";
 import { AuthGate } from "@/components/auth-gate";
 import { ErrorNote } from "@/components/error-note";
+import { Spinner } from "@/components/spinner";
 import { StatusBadge } from "@/components/status-badge";
 import { api } from "@/lib/api";
 import { money } from "@/lib/format";
@@ -11,13 +12,7 @@ import type { User } from "@/lib/types";
 
 function Dashboard({ user }: { user: User }) {
   const { data, isLoading, error } = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard });
-  if (isLoading) {
-    return (
-      <div className="shell-card p-8">
-        <Loader2 className="animate-spin text-blue-600" />
-      </div>
-    );
-  }
+  if (isLoading) return <Spinner />;
   if (error || !data) return <ErrorNote error={error} fallback="Không tải được dashboard." />;
 
   const stats = [
@@ -44,7 +39,7 @@ function Dashboard({ user }: { user: User }) {
       <div className="mt-7 grid grid-cols-2 gap-4 lg:grid-cols-4">
         {stats.map(({ label, value, icon: Icon, color }) => (
           <div className="shell-card p-5" key={label}>
-            <Icon className={color} size={20} />
+            <Icon className={color} size={20} aria-hidden="true" />
             <p className="mt-6 text-3xl font-bold">{value}</p>
             <p className="mt-1 text-sm text-slate-500">{label}</p>
           </div>

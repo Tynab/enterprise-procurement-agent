@@ -1,6 +1,6 @@
 import axios from "axios";
 import { clearSession, getToken } from "./session";
-import type { AgentResponse, AuditEvent, Dashboard, PurchaseRequest, Quote, RequestInput, TokenResponse, User } from "./types";
+import type { AgentResponse, AuditEvent, Dashboard, PurchaseRequest, Quote, RequestInput, RequestStatus, TokenResponse, User } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
 
@@ -32,14 +32,22 @@ client.interceptors.response.use(
   },
 );
 
+export type RequestFilters = { status?: RequestStatus; limit?: number; offset?: number };
+export type Page<T> = { items: T[]; total: number };
+
 export const api = {
   login: async (email: string, password: string) => (await client.post<TokenResponse>("/auth/login", { email, password })).data,
   register: async (data: { name: string; email: string; password: string; department: string }) =>
     (await client.post<TokenResponse>("/auth/register", data)).data,
   authConfig: async () => (await client.get<{ allow_registration: boolean }>("/auth/config")).data,
   me: async () => (await client.get<User>("/auth/me")).data,
+  changePassword: async (currentPassword: string, newPassword: string) =>
+    (await client.post<TokenResponse>("/auth/change-password", { current_password: currentPassword, new_password: newPassword })).data,
   dashboard: async () => (await client.get<Dashboard>("/dashboard")).data,
-  requests: async () => (await client.get<PurchaseRequest[]>("/requests", { params: { limit: 500 } })).data,
+  requests: async (filters: RequestFilters = {}): Promise<Page<PurchaseRequest>> => {
+    const response = await client.get<PurchaseRequest[]>("/requests", { params: { limit: 20, ...filters } });
+    return { items: response.data, total: Number(response.headers["x-total-count"] ?? response.data.length) };
+  },
   request: async (id: number) => (await client.get<PurchaseRequest>(`/requests/${id}`)).data,
   createRequest: async (data: RequestInput) => (await client.post<PurchaseRequest>("/requests", data)).data,
   updateRequest: async (id: number, data: RequestInput) => (await client.put<PurchaseRequest>(`/requests/${id}`, data)).data,
