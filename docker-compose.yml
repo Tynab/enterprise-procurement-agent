@@ -1,0 +1,58 @@
+# Local stack: PostgreSQL + API + web UI.
+#   docker compose up --build
+# Web UI: http://localhost:3000   (demo: minh.tran@acme.local / demo-password)
+# API:    http://localhost:8000/docs
+#
+# Runs in development mode with demo accounts. Set OPENAI_API_KEY (in your shell or a
+# .env file next to this one) to try the AI agent; everything else works without it.
+name: enterprise-procurement-agent
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app_local_only
+      POSTGRES_DB: procurement
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d procurement"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: ./enterprise-procurement-agent-be
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql://app:app_local_only@db:5432/procurement
+      JWT_SECRET: ${JWT_SECRET:-local-compose-only-secret-change-me-0123456789}
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+      SEED_DEMO_DATA: "true"
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5.4-mini}
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  frontend:
+    build:
+      context: ./enterprise-procurement-agent-fe
+      args:
+        # Baked into the browser bundle: the browser calls the API on the host port.
+        NEXT_PUBLIC_API_URL: http://localhost:8000/api
+        NEXT_PUBLIC_SHOW_DEMO_LOGIN: "true"
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  db-data:

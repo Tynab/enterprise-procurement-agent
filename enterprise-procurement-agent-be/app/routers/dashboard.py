@@ -1,26 +1,43 @@
 from datetime import datetime
+
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from ..database import get_db
-from ..models import PurchaseRequest, RequestStatus, Role, User
+from ..database import get_db, utcnow
+from ..models import PurchaseRequest, RequestStatus, User
 from ..schemas import DashboardOut
 from ..security import current_user
-from ..services import to_request_out, visible_request
+from ..services import OPEN_STATUSES, request_query, scoped, to_request_out
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 
 @router.get("", response_model=DashboardOut)
 def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    base = select(PurchaseRequest)
-    if user.role == Role.REQUESTER: base = base.where(PurchaseRequest.requester_id == user.id)
-    items = db.execute(base.order_by(PurchaseRequest.updated_at.desc())).scalars().all()
-    requests = [to_request_out(visible_request(db, item.id, user)) for item in items[:5]]
-    open_count = sum(i.status not in {RequestStatus.PR_CREATED, RequestStatus.REJECTED} for i in items)
-    pending = sum(i.status == RequestStatus.PENDING_APPROVAL for i in items)
-    created = sum(i.status == RequestStatus.PR_CREATED and i.updated_at.month == datetime.utcnow().month for i in items)
-    exceptions = sum(i.status == RequestStatus.NEEDS_INFO for i in items)
-    return DashboardOut(total_open=open_count, pending_approval=pending, pr_created_this_month=created,
-                        policy_exception_rate=round(exceptions / len(items) * 100, 1) if items else 0, recent_requests=requests)
+    now = utcnow()
+    month_start = datetime(now.year, now.month, 1)
+    status = PurchaseRequest.status
+    counts = db.execute(
+        scoped(
+            select(
+                func.count(PurchaseRequest.id),
+                func.coalesce(func.sum(case((status.in_(OPEN_STATUSES), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((status == RequestStatus.PENDING_APPROVAL, 1), else_=0)), 0),
+                func.coalesce(func.sum(case(((status == RequestStatus.PR_CREATED) & (PurchaseRequest.updated_at >= month_start), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((status == RequestStatus.NEEDS_INFO, 1), else_=0)), 0),
+            ),
+            user,
+        )
+    ).one()  # fmt: skip
+    total, open_count, pending, created, exceptions = (int(value) for value in counts)
+    recent = db.execute(
+        scoped(request_query(), user).order_by(PurchaseRequest.updated_at.desc(), PurchaseRequest.id.desc()).limit(5)
+    ).scalars()
+    return DashboardOut(
+        total_open=open_count,
+        pending_approval=pending,
+        pr_created_this_month=created,
+        policy_exception_rate=round(exceptions / total * 100, 1) if total else 0,
+        recent_requests=[to_request_out(item) for item in recent],
+    )

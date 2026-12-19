@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    defaults:
+      run:
+        working-directory: enterprise-procurement-agent-be
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: enterprise-procurement-agent-be/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check app tests
+      - run: ruff format --check app tests
+      - run: pytest -q
+
+  backend-postgres:
+    name: Backend on PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: procurement_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U app -d procurement_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: enterprise-procurement-agent-be
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: enterprise-procurement-agent-be/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+        env:
+          TEST_DATABASE_URL: postgresql://app:app@localhost:5432/procurement_test
+
+  backend-audit:
+    name: Backend dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit==2.10.0
+      - run: pip-audit -r enterprise-procurement-agent-be/requirements.txt
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: enterprise-procurement-agent-fe
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: enterprise-procurement-agent-fe/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+      - run: npm audit --omit=dev --audit-level=high
+
+  compose:
+    name: Docker Compose smoke test
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose up --build --detach --wait --wait-timeout 300
+      - name: Walk one request through the workflow over the API
+        run: |
+          set -euo pipefail
+          api=http://localhost:8000/api
+          curl --fail --silent $api/health | jq -e '.database == "ok"'
+          token() {
+            curl --fail --silent -X POST $api/auth/login -H 'Content-Type: application/json' \
+              -d "{\"email\":\"$1\",\"password\":\"demo-password\"}" | jq -r .access_token
+          }
+          requester=$(token mai.nguyen@acme.local)
+          procurement=$(token minh.tran@acme.local)
+          approver=$(token lan.pham@acme.local)
+          id=$(curl --fail --silent -X POST $api/requests -H "Authorization: Bearer $requester" \
+            -H 'Content-Type: application/json' \
+            -d '{"title":"Monitor cho team HR","category":"monitor","quantity":2,"estimated_amount":20000000,"cost_center":"HR","business_justification":"Thay màn hình cũ đã hỏng."}' | jq -r .id)
+          curl --fail --silent -X POST $api/requests/$id/policy-check -H "Authorization: Bearer $procurement" | jq -e '.status == "sourcing"'
+          quote=$(curl --fail --silent -X POST $api/requests/$id/quotes -H "Authorization: Bearer $procurement" \
+            | jq -r '[.[] | select(.compliance_status == "approved")] | min_by(.total_amount) | .id')
+          curl --fail --silent -X POST $api/requests/$id/select-quote -H "Authorization: Bearer $procurement" \
+            -H 'Content-Type: application/json' -d "{\"quote_id\":$quote}" | jq -e '.status == "pending_approval"'
+          curl --fail --silent -X POST $api/requests/$id/approve -H "Authorization: Bearer $approver" \
+            -H 'Content-Type: application/json' -d '{"comment":"Đồng ý mua"}' | jq -e '.pr_number | startswith("PR-")'
+          # A finished request cannot be pushed back through the workflow.
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST $api/requests/$id/policy-check \
+            -H "Authorization: Bearer $procurement")" = 409
+          # Without an OpenAI key the agent says so instead of failing.
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST $api/requests/$id/agent \
+            -H "Authorization: Bearer $requester" -H 'Content-Type: application/json' -d '{"message":"Tóm tắt giúp tôi"}')" = 503
+      - name: Web UI responds with its security headers
+        run: |
+          curl --fail --silent http://localhost:3000/login | grep -q "Acme Procurement"
+          curl --fail --silent --head http://localhost:3000/login | grep -qi '^content-security-policy:'
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down --volumes

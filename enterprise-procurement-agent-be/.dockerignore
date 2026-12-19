@@ -1,5 +1,11 @@
 .venv/
+venv/
 __pycache__/
-*.pyc
-procurement.db
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+tests/
+*.db
 .env
+.env.*
+!.env.example
