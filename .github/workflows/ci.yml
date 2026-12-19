@@ -32,8 +32,8 @@ jobs:
           cache: pip
           cache-dependency-path: enterprise-procurement-agent-be/requirements*.txt
       - run: pip install -r requirements-dev.txt
-      - run: ruff check app tests
-      - run: ruff format --check app tests
+      - run: ruff check app tests migrations
+      - run: ruff format --check app tests migrations
       - run: pytest -q
 
   backend-postgres:
@@ -133,6 +133,13 @@ jobs:
           # Without an OpenAI key the agent says so instead of failing.
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST $api/requests/$id/agent \
             -H "Authorization: Bearer $requester" -H 'Content-Type: application/json' -d '{"message":"Tóm tắt giúp tôi"}')" = 503
+      - name: Administration commands work against the migrated database
+        run: |
+          docker compose exec -T backend python -m app.manage list-budgets | grep -q PRODUCT
+          printf 'approver-password-1\n' | docker compose exec -T backend python -m app.manage create-user \
+            --email ci.approver@acme.local --name "CI Approver" --role approver --department Finance --password-stdin
+          curl --fail --silent -X POST http://localhost:8000/api/auth/login -H 'Content-Type: application/json' \
+            -d '{"email":"ci.approver@acme.local","password":"approver-password-1"}' | jq -e '.user.role == "approver"'
       - name: Web UI responds with its security headers
         run: |
           curl --fail --silent http://localhost:3000/login | grep -q "Acme Procurement"
