@@ -1,10 +1,11 @@
 from datetime import datetime
 from enum import Enum
 
-from sqlalchemy import DateTime, Enum as SqlEnum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .database import Base
+from .database import Base, utcnow
 
 
 class Role(str, Enum):
@@ -48,19 +49,23 @@ class PurchaseRequest(Base):
     policy_result: Mapped[str | None] = mapped_column(Text, nullable=True)
     budget_available: Mapped[float | None] = mapped_column(Float, nullable=True)
     pr_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    requester_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    selected_quote_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id", use_alter=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    requester_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    selected_quote_id: Mapped[int | None] = mapped_column(
+        ForeignKey("quotes.id", use_alter=True, name="fk_purchase_requests_selected_quote"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
     requester: Mapped[User] = relationship(foreign_keys=[requester_id])
-    quotes: Mapped[list["Quote"]] = relationship(back_populates="request", foreign_keys="Quote.request_id")
+    quotes: Mapped[list["Quote"]] = relationship(back_populates="request", foreign_keys="Quote.request_id", order_by="Quote.id")
     audit_events: Mapped[list["AuditEvent"]] = relationship(back_populates="request", cascade="all, delete-orphan")
 
 
 class Quote(Base):
     __tablename__ = "quotes"
+    # One quote per vendor per request, so two concurrent RFQ runs cannot duplicate them.
+    __table_args__ = (UniqueConstraint("request_id", "vendor_name", name="uq_quotes_request_vendor"),)
     id: Mapped[int] = mapped_column(primary_key=True)
-    request_id: Mapped[int] = mapped_column(ForeignKey("purchase_requests.id"))
+    request_id: Mapped[int] = mapped_column(ForeignKey("purchase_requests.id"), index=True)
     vendor_name: Mapped[str] = mapped_column(String(160))
     total_amount: Mapped[float] = mapped_column(Float)
     delivery_days: Mapped[int] = mapped_column(Integer)
@@ -78,6 +83,6 @@ class AuditEvent(Base):
     actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     event_type: Mapped[str] = mapped_column(String(80))
     message: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     request: Mapped[PurchaseRequest] = relationship(back_populates="audit_events")
-    actor: Mapped[User] = relationship(foreign_keys=[actor_id])
+    actor: Mapped[User | None] = relationship(foreign_keys=[actor_id])
